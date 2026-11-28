@@ -1,5 +1,7 @@
+import base64
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -19,6 +21,7 @@ class SpawnWorkerTest(unittest.TestCase):
         self.stub("agentintercom", 'if [ "$1" = harness ]; then echo \'{"mcp":{"agent_intercom":{}}}\'; fi\n')
         self.stub("bin/herd", '''case "$1 $2" in
   'agent get') exit 1 ;;
+  'workspace list') echo '{"result":{"workspaces":[]}}'; exit 0 ;;
   'agent start')
     if [ "${3:-}" = --help ]; then
       echo '  [possible values: pi, claude, codex, opencode, agy]'
@@ -63,3 +66,17 @@ printf '%s\\0' "$@" >> calls
         calls = self.launch("--harness", "pi", "reviewer")
         self.assertIn("pi", calls)
         self.assertNotIn("--", calls)
+
+    def test_custom_worker_preserves_argument_boundaries(self):
+        self.stub("custom-agent", "exit 0\n")
+        self.env["INTERCOM_SCOPE"] = "my-scope"
+        args = ["custom-agent", "--model", "a model's name", "$(literal)", "multi\nline", ""]
+        calls = self.launch("--harness", "command", "reviewer", "default", ".", "--", *args)
+        self.assertEqual(calls[-4:-1], ["pane", "run", "w1:p1"])
+        launcher = shlex.split(calls[-1])
+        self.assertEqual(launcher[:2], ["python3", "-c"])
+        self.assertEqual(
+            json.loads(base64.urlsafe_b64decode(launcher[-1])),
+            ["agentintercom", "agent", "run", "--scope", "my-scope", "--id", "reviewer",
+             "--name", "reviewer", "--", *args],
+        )

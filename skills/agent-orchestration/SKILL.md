@@ -43,8 +43,14 @@ When the user requests a local or remote model server, resolve its model against
    ```
 
    For instance, a Codex worker requested with workspace writes and no approval prompts uses `-- --model "$model" --sandbox workspace-write --ask-for-approval never`. A Claude worker requested in Plan mode uses `-- --model "$model" --permission-mode plan`. Do not use an unrestricted bypass as a substitute for auto-approve.
-3. Link teammates who need to communicate using `agentintercom link --scope "$scope" "$worker_a" "$worker_b"`. OpenCode gets an MCP inbox with idle wake. For another harness, use its configured Intercom connection if available. Otherwise, where shell access is allowed, initialize its identity with `agentintercom agent run --scope "$scope" --id "$worker" --name "$worker" -- /usr/bin/true` before linking. Give it the same prefix with `agentintercom inbox --json` or `agentintercom message send` in place of `/usr/bin/true` and prompt it to check queued messages. This CLI path requires an explicit inbox check.
-4. Send each worker a brief with the agreed outcome, owned files or worktree, expected tests, and exact Intercom peer IDs. Use `"$stack/bin/herd" agent prompt "$worker" "$brief"`. Ask teammates to report blockers and review requests through Intercom and to read and acknowledge replies. If a launch fails, report the actual worker count and inspect the affected pane before retrying.
+
+   For an installed CLI without a Herdr integration, pass `--harness command`
+   and give its executable and native flags after `--`. Read output by the
+   returned `pane_id` using `"$stack/bin/herd" pane read "$pane_id"`. Supply
+   tasks through its native CLI or scoped Intercom inbox. An already running
+   IDE agent can join through its own Intercom connection.
+3. Link teams using `agentintercom link --scope "$scope" "$worker_a" "$worker_b"`. OpenCode gets an MCP inbox with idle wake. A custom command launched with `--harness command` gets a scoped Intercom identity. For a different existing harness, use its configured Intercom connection or initialize its identity with `agentintercom agent run --scope "$scope" --id "$worker" --name "$worker" -- /usr/bin/true` where shell access is allowed. It can use the same prefix with `agentintercom inbox --json` or `agentintercom message send`. Verify peer registration before linking. CLI workers must explicitly check their inboxes.
+4. Send each worker a brief with the agreed outcome, owned files or worktree, expected tests, and exact Intercom peer IDs. For native workers use `"$stack/bin/herd" agent prompt "$worker" "$brief"`. Ask teammates to report blockers and review requests through Intercom and to read and acknowledge replies. If a launch fails, report the actual worker count and inspect the affected pane before retrying.
 
 ## Monitor and integrate
 

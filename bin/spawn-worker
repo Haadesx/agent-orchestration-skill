@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'Usage: %s [--harness KIND] [--permissions auto|interactive|read-only] NAME [MODEL|default] [DIRECTORY] [OPENCODE_SESSION_ID] [-- NATIVE_ARGS...]\n' "$0" >&2
+  printf 'Usage: %s [--harness KIND|command] [--permissions auto|interactive|read-only] NAME [MODEL|default] [DIRECTORY] [OPENCODE_SESSION_ID] [-- NATIVE_ARGS...]\n' "$0" >&2
   exit 2
 }
 
@@ -70,6 +70,27 @@ if "$herdr" agent get "$name" >/dev/null 2>&1; then
 fi
 agentintercom status >/dev/null
 workspace=(workspace create --label "$name" --cwd "$directory" --no-focus)
+if [[ $harness == command ]]; then
+  (( $# > 0 )) || usage
+  command_line=$(cd -- "$directory" && python3 -c '
+import base64, json, shlex, shutil, sys
+scope, name, *command = sys.argv[1:]
+if not shutil.which(command[0]):
+    sys.exit("Custom worker executable is unavailable in its work directory or on PATH.")
+argv = ["agentintercom", "agent", "run", "--scope", scope, "--id", name, "--name", name, "--", *command]
+payload = base64.urlsafe_b64encode(json.dumps(argv).encode()).decode()
+code = "import base64,json,os,sys; argv=json.loads(base64.urlsafe_b64decode(sys.argv[1])); os.execvp(argv[0],argv)"
+print(shlex.join(["python3", "-c", code, payload]))
+' "$scope" "$name" "$@")
+  if "$herdr" workspace list | jq -e --arg name "$name" '.result.workspaces | any(.label == $name)' >/dev/null; then
+    printf 'Herdr already has a workspace named %s.\n' "$name" >&2
+    exit 1
+  fi
+  pane=$("$herdr" "${workspace[@]}" | jq -er '.result.root_pane.pane_id')
+  "$herdr" pane run "$pane" "$command_line" >/dev/null
+  jq -nc --arg name "$name" --arg pane "$pane" '{name:$name,pane_id:$pane,harness:"command",state:"submitted"}'
+  exit
+fi
 if [[ $harness == opencode ]]; then
   opencode=opencode
   if [[ -x "$HOME/.opencode/bin/opencode" ]]; then

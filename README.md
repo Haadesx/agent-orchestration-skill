@@ -1,27 +1,16 @@
 # Agent Orchestration
 
-This skill lets a coding agent delegate work to named Herdr workers, assign
-separate files or worktrees, and coordinate peer reviews through Agent Intercom.
-It honors the requested worker count, harness, model, and permission mode.
+This private skill lets a coding agent delegate work to named Herdr workers and coordinate them through Agent Intercom. The skill is host-independent: install it in a compatible agent's skills directory, use the stdio MCP server where the host supports MCP, or run the terminal commands directly.
 
-## Prerequisites
+## Requirements and setup
 
-- macOS or Linux with Git, Bash, and `jq`.
-- [Herdr](https://herdr.dev/tui/docs/install/) and
-  [Agent Intercom](https://github.com/october-dev/agentintercom). Install Intercom
-  with `npm install -g agentintercom-cli@0.2.0` using Node.js 20 or later.
-- [OpenCode 2.x](https://opencode.ai/docs/cli/) for OpenCode workers, with a
-  provider connected through `/connect`. Run
-  `herdr integration install opencode` once to install the
-  [Herdr integration](https://herdr.dev/tui/docs/integrations/#opencode).
-- Python 3 for OpenCode's optional Intercom wake bridge. Install any additional
-  worker harness you plan to launch.
-
-Make sure the tools are on your shell's `PATH`.
+- macOS or Linux with Git, Bash, `jq`, and Python 3.10 or later. Install [`uv`](https://docs.astral.sh/uv/) for the MCP setup below.
+- [Herdr](https://herdr.dev/tui/docs/install/) and [Agent Intercom](https://github.com/october-dev/agentintercom). Install Intercom with `npm install -g agentintercom-cli@0.2.0` using Node.js 20 or later.
+- Install the CLI for each worker harness you plan to launch. For OpenCode workers, connect a provider and run `herdr integration install opencode`. [Herdr OpenCode integration](https://herdr.dev/tui/docs/integrations/#opencode)
 
 ## Install the skill
 
-After you have access to the repository, clone it and link its skill folder:
+Clone this repository, then link `skills/agent-orchestration` into your host's personal skills directory. For Codex-compatible hosts and Claude Code:
 
 ```sh
 stack="$HOME/.local/share/agent-orchestration"
@@ -31,43 +20,47 @@ ln -s "$stack/skills/agent-orchestration" "$HOME/.agents/skills/"
 ln -s "$stack/skills/agent-orchestration" "$HOME/.claude/skills/"
 ```
 
-The shared skill directory is used by Codex and compatible agents.
-`~/.claude/skills` is for Claude Code. For another host, link the same skill
-folder into its configured personal skills directory. Reopen the coding
-session after installing. For a different clone location, set
-`AGENT_ORCHESTRATION_HOME` to that checkout in the host's environment.
+For other hosts, link the same skill folder into that host's configured skills directory and reopen its session. Set `AGENT_ORCHESTRATION_HOME` if you cloned elsewhere.
 
-## Use it
+Open your project in the coding agent and ask it to use Agent Orchestration to assign workers, link them in Intercom, and review their changes.
 
-From a local coding session in your project, ask:
+Start Herdr and Intercom before using MCP or the terminal launcher. With the default clone path, run `"$HOME/.local/share/agent-orchestration/bin/herd" server` in one terminal and `agentintercom start` in another. If the Intercom workspace is absent, run `agentintercom workspace create agent-orchestration`. Set `HERDR_SESSION` and `INTERCOM_SCOPE` in the host environment to select other names. Both default to `agent-orchestration`.
 
-> Use Agent Orchestration to spawn two OpenCode workers with normal approvals.
-> Give them separate files and have them review each other's changes over Intercom.
+## Use with an MCP-capable host
 
-The skill can start the local Herdr and Intercom services when you ask it to
-launch workers. Use `HERDR_SESSION` and `INTERCOM_SCOPE` to select named
-environments. Both default to `agent-orchestration`.
+Configure a stdio MCP server using the host's MCP server format. For example, the generic `mcpServers` shape is:
 
-Run `opencode models --standalone` to see your available models. Set
-`OPENCODE_WORKER_MODEL` in the host environment to change the default from
-`opencode-go/deepseek-v4.1-flash`, or name the model in your request.
-For example, ask for a model from your local inference server after configuring
-that provider in the worker harness.
-
-For a worker in Claude Code, Codex, Pi, or Antigravity CLI, name the harness in
-your request. The launcher forwards supported native options. Worker messaging
-uses the host's Intercom connection or the scoped Intercom CLI; OpenCode
-workers get the MCP inbox through the launcher.
-
-The [skill instructions](skills/agent-orchestration/SKILL.md) include the
-underlying commands for starting workers, linking peers, and recovering a
-failed turn.
-
-## Verify the launchers
-
-```sh
-python3 -m unittest discover -s tests -v
-python3 -m unittest discover -s intercom -v
+```json
+{
+  "mcpServers": {
+    "agent-orchestration": {
+      "command": "uv",
+      "args": ["run", "--script", "/absolute/path/to/agent-orchestration/bin/orchestration-mcp", "--project", "/absolute/path/to/project"],
+      "env": {
+        "HERDR_SESSION": "agent-orchestration",
+        "INTERCOM_SCOPE": "agent-orchestration"
+      }
+    },
+    "agent-intercom": {
+      "command": "agentintercom",
+      "args": ["mcp", "stdio", "--scope", "agent-orchestration", "--new-session"]
+    }
+  }
+}
 ```
 
-The tests use local fixtures for launch arguments and Intercom wake behavior.
+Use the host's MCP configuration format. In VS Code's `.vscode/mcp.json`, put both entries under `servers` and set their `type` to `stdio`. Make sure the host can find `uv`, `herdr`, and `agentintercom` on its `PATH`. [VS Code MCP setup](https://code.visualstudio.com/docs/agent-customization/mcp-servers) · [MCP stdio transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#stdio)
+
+The orchestration server provides `list_workers`, `spawn_worker`, `prompt_worker`, `read_worker`, and `link_workers`. The Intercom server provides inbox and messaging tools. Keep the scope names in both entries consistent. To add an existing IDE agent as a worker, give its Intercom connection a unique `--agent` ID in that scope and link that ID to its teammates.
+
+## Use from a terminal
+
+The launcher accepts a selected Herdr harness and forwards native CLI arguments after `--`:
+
+```sh
+bin/spawn-worker --harness command worker default /path/to/project -- my-cli --native-flag value
+```
+
+In MCP, pass `harness: "command"` and `native_args: ["my-cli", "--native-flag", "value"]` to `spawn_worker`. The launcher submits the command in a Herdr pane under a scoped Intercom identity and returns the `pane_id`. Pass tasks as CLI arguments or through Intercom. Use the pane ID to inspect output. [Skill instructions](skills/agent-orchestration/SKILL.md)
+
+Native lifecycle and prompt control depend on the worker's Herdr integration. A custom CLI can poll its scoped inbox using `agentintercom inbox --json`. A cloud or GUI-only host needs an authorized connection such as a workspace terminal or MCP bridge.

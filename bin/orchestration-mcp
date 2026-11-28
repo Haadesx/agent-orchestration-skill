@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["mcp>=1.29.1,<2"]
+# ///
+import argparse
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+from typing import Any, Literal
+
+from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+
+ROOT = Path(__file__).resolve().parents[1]
+HERD = ROOT / "bin" / "herd"
+READ = ToolAnnotations(readOnlyHint=True)
+WRITE = ToolAnnotations(readOnlyHint=False)
+WORKER_NAME = r"[a-z][a-z0-9_-]{0,31}"
+PANE_ID = r"w[0-9]+:p[0-9]+"
+
+
+def call(program, *args, **kwargs):
+    result = subprocess.run(
+        [program, *args], capture_output=True, text=True, errors="replace", timeout=300, **kwargs
+    )
+    if result.returncode:
+        raise ValueError((result.stderr or result.stdout).strip()[-2000:] or f"{program} failed")
+    return result.stdout.strip()
+
+
+def create_server(project):
+    scope = os.environ.get("INTERCOM_SCOPE") or "agent-orchestration"
+    mcp = FastMCP(
+        "Agent Orchestration",
+        instructions=(
+            "Use the user's requested worker count, harness, model and permissions. "
+            "Assign separate parts of the project, link workers that need to collaborate, "
+            "and review their results. Use Agent Intercom for peer messages."
+        ),
+    )
+
+    @mcp.tool(annotations=READ)
+    def list_workers() -> dict[str, Any]:
+        """List Herdr workers, workspaces, and Intercom peer reachability."""
+        try:
+            peers = json.loads(call("agentintercom", "sessions", "--workspace", scope, "--json"))
+            peers = [{"id": peer["id"], "reachable": peer["reachable"]} for peer in peers]
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            peers = None
+        return {
+            "agents": json.loads(call(HERD, "agent", "list"))["result"]["agents"],
+            "workspaces": json.loads(call(HERD, "workspace", "list"))["result"]["workspaces"],
+            "intercom_peers": peers,
+        }
+
+    @mcp.tool(annotations=WRITE)
+    def spawn_worker(
+        name: str,
+        harness: str = "opencode",
+        model: str = "default",
+        permissions: Literal["interactive", "auto", "read-only"] | None = None,
+        native_args: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Launch an authorized worker in the configured project. For harness 'command',
+        pass the executable and its arguments in native_args. For other non-OpenCode
+        harnesses, use native_args for model and permission flags.
+        """
+        if not re.fullmatch(WORKER_NAME, name):
+            raise ValueError("Use a lowercase worker name of 1 to 32 characters.")
+        flags = ["--harness", harness]
+        if harness == "opencode" or permissions is not None:
+            flags += ["--permissions", permissions or "interactive"]
+        env = dict(os.environ)
+        env.setdefault("INTERCOM_WAKE", "1")
+        return json.loads(
+            call(
+                ROOT / "bin" / "spawn-worker",
+                *flags, name, model, str(project), "--", *(native_args or []),
+                env=env,
+            )
+        )
+
+    @mcp.tool(annotations=WRITE)
+    def prompt_worker(name: str, prompt: str) -> str:
+        """Send a prompt to a named worker with native Herdr integration.
+        For custom workers, send tasks through Intercom or the worker's own interface.
+        """
+        if not re.fullmatch(WORKER_NAME, name):
+            raise ValueError("Use the name of a worker launched with a native integration.")
+        return call(HERD, "agent", "prompt", name, prompt)
+
+    @mcp.tool(annotations=READ)
+    def read_worker(name_or_pane: str) -> str:
+        """Read the last 80 terminal lines of a named worker or a returned pane ID."""
+        if re.fullmatch(PANE_ID, name_or_pane):
+            return call(HERD, "pane", "read", name_or_pane, "--lines", "80")
+        if not re.fullmatch(WORKER_NAME, name_or_pane):
+            raise ValueError("Use a worker name or pane ID.")
+        return call(HERD, "agent", "read", name_or_pane, "--lines", "80")
+
+    @mcp.tool(annotations=WRITE)
+    def link_workers(first: str, second: str) -> str:
+        """Link two registered Intercom peers in the configured scope."""
+        return call("agentintercom", "link", "--scope", scope, first, second)
+
+    return mcp
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Local stdio MCP server for Agent Orchestration.")
+    parser.add_argument("--project", type=Path, required=True, help="project directory for worker launches")
+    options = parser.parse_args()
+    project = options.project.expanduser().resolve()
+    if not project.is_dir():
+        parser.error(f"project is not a directory: {project}")
+    create_server(project).run()
