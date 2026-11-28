@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  printf 'Usage: %s [--harness KIND] [--permissions auto|interactive|read-only] NAME [MODEL|default] [DIRECTORY] [OPENCODE_SESSION_ID] [-- NATIVE_ARGS...]\n' "$0" >&2
+  exit 2
+}
+
+harness=opencode
+permissions=
+while (( $# > 0 )); do
+  case $1 in
+    --harness|--permissions)
+      (( $# >= 2 )) || usage
+      if [[ $1 == --harness ]]; then harness=$2; else permissions=$2; fi
+      shift 2
+      ;;
+    -*) usage ;;
+    *) break ;;
+  esac
+done
+(( $# > 0 )) || usage
+name=$1
+shift
+positionals=()
+while (( $# > 0 )) && [[ $1 != -- ]]; do
+  positionals+=("$1")
+  shift
+done
+(( ${#positionals[@]} <= 3 )) || usage
+model=${positionals[0]:-default}
+directory=${positionals[1]:-.}
+resume=${positionals[2]:-}
+if (( $# > 0 )); then shift; fi
+if [[ ! $name =~ ^[a-z][a-z0-9_-]{0,31}$ || ! $harness =~ ^[a-z][a-z0-9_-]*$ ]]; then
+  printf 'Use a lowercase worker name and a Herdr harness kind.\n' >&2
+  exit 2
+fi
+if [[ $harness == opencode ]]; then
+  (( $# == 0 )) || usage
+  if [[ $model == default ]]; then
+    model=${OPENCODE_WORKER_MODEL:-opencode-go/deepseek-v4.1-flash}
+  fi
+  if [[ $model != ?*/?* || $model == *'#'* ]]; then
+    printf 'Use an OpenCode provider/model ID.\n' >&2
+    exit 2
+  fi
+  args=(--standalone)
+  case ${permissions:-auto} in
+    auto) args+=(--auto) ;;
+    interactive|read-only) ;;
+    *) usage ;;
+  esac
+  if [[ -n $resume ]]; then args+=(--session "$resume"); fi
+else
+  if [[ -n $permissions || $model != default || -n $resume ]]; then
+    printf 'For %s, pass model, permission, and resume options as native arguments after --.\n' "$harness" >&2
+    exit 2
+  fi
+  args=("$@")
+fi
+directory=$(cd -- "$directory" && pwd -P)
+root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+herdr="$root/bin/herd"
+session=${HERDR_SESSION:-agent-orchestration}
+scope=${INTERCOM_SCOPE:-agent-orchestration}
+if "$herdr" agent get "$name" >/dev/null 2>&1; then
+  printf 'Herdr already has a live worker named %s.\n' "$name" >&2
+  exit 1
+fi
+agentintercom status >/dev/null
+workspace=(workspace create --label "$name" --cwd "$directory" --no-focus)
+if [[ $harness == opencode ]]; then
+  opencode=opencode
+  if [[ -x "$HOME/.opencode/bin/opencode" ]]; then
+    opencode="$HOME/.opencode/bin/opencode"
+  fi
+  catalog=$(cd -- "$directory" && "$opencode" models --standalone)
+  if ! grep -Fqx -- "$model" <<< "$catalog"; then
+    printf 'Model %s is absent from the OpenCode catalog for %s.\n' "$model" "$directory" >&2
+    exit 1
+  fi
+  config=$(agentintercom harness config opencode --scope "$scope" --agent "$name" --name "$name" |
+    jq -ce --arg model "$model" '.model = $model | .mcp.agent_intercom.timeout = 30000')
+  if [[ $permissions == read-only ]]; then
+    config=$(jq -ce '
+      .policies = [{action:"tool.use", resource:"*", effect:"deny"}] +
+        (["read:*", "glob:*", "grep:*", "agent_intercom_check_inbox:*",
+          "agent_intercom_list_peers:*", "agent_intercom_message_peer:*",
+          "agent_intercom_acknowledge_messages:*"] |
+          map({action:"tool.use", resource:., effect:"allow"}))
+    ' <<< "$config")
+  fi
+  if [[ ${INTERCOM_WAKE:-0} == 1 ]]; then
+    config=$(jq -ce --arg scope "$scope" --arg name "$name" --arg bridge "$root/intercom/wake-mcp" \
+      --arg session "$session" '
+        .mcp.agent_intercom.command =
+          ["agentintercom","agent","run","--scope",$scope,"--id",$name,"--name",$name,"--",$bridge,$session]
+      ' <<< "$config")
+  fi
+  workspace+=(--env "OPENCODE_CONFIG_CONTENT=$config")
+else
+  kinds=$("$herdr" agent start --help | sed -n 's/.*possible values: \(.*\)\]/\1/p')
+  if [[ ", $kinds, " != *", $harness, "* ]]; then
+    printf 'Herdr does not list %s as a supported harness kind.\n' "$harness" >&2
+    exit 2
+  fi
+fi
+pane=$("$herdr" "${workspace[@]}" | jq -er '.result.root_pane.pane_id')
+printf 'Worker %s is launching in pane %s.\n' "$name" "$pane" >&2
+launch=(agent start "$name" --kind "$harness" --pane "$pane" --timeout 45000)
+if [[ $harness == opencode ]] || (( $# > 0 )); then
+  launch+=(-- "${args[@]}")
+fi
+for attempt in 1 2 3 4 5; do
+  if result=$("$herdr" "${launch[@]}" 2>&1); then
+    printf '%s\n' "$result"
+    exit 0
+  fi
+  if [[ $result != *agent_pane_busy* || $attempt == 5 ]]; then
+    printf '%s\n' "$result" >&2
+    exit 1
+  fi
+  sleep 1
+done
