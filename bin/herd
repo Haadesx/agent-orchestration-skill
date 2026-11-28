@@ -2,13 +2,11 @@
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+. "$root/bin/runtime-env" "$root"
 export HERDR_CONFIG_PATH="${HERDR_CONFIG_PATH:-$root/herdr.toml}"
 
 # Keep terminal wrappers from replacing the interactive shell that Herdr detects.
 if [[ $(uname -s) == Darwin ]]; then
   export SHELL=/bin/zsh ZDOTDIR=/var/empty
-fi
-if [[ -x "$HOME/.opencode/bin/opencode" ]]; then
-  export PATH="$HOME/.opencode/bin:$PATH"
 fi
 exec herdr --session "${HERDR_SESSION:-agent-orchestration}" "$@"

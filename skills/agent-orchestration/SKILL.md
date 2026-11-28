@@ -13,7 +13,7 @@ Use the current project's checkout as the workers' project directory. The stack 
 
 ```sh
 stack="${AGENT_ORCHESTRATION_HOME:-$HOME/.local/share/agent-orchestration}"
-export PATH="$HOME/.opencode/bin:$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+. "$stack/bin/runtime-env" "$stack"
 scope="${INTERCOM_SCOPE:-agent-orchestration}"
 ```
 
@@ -29,7 +29,7 @@ When the user requests a local or remote model server, resolve its model against
 
 ## Start and delegate
 
-1. Check `agentintercom status` and `"$stack/bin/herd" status server`. On an authorized live launch, start Agent Intercom with `agentintercom start` if stopped. Start a stopped Herdr session with `"$stack/bin/herd" server` using the shell tool's background option, then verify readiness. Use `agentintercom workspace list` to check the scope and `agentintercom workspace create "$scope"` if it does not exist.
+1. On an authorized live launch, run `INTERCOM_SCOPE="$scope" "$stack/bin/start-mcp" services "$project"` to check and start the local services and workspace.
 2. Pick unique, lowercase worker names. Use separate files or worktrees where edits could overlap. For OpenCode, pass `interactive` to keep normal approvals, `auto` when requested, or `read-only` for file inspection and Intercom messaging. Pass the exact model ID or `default`:
 
    ```sh

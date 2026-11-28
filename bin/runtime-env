@@ -1,0 +1,1 @@
+export PATH="$1/.runtime/bin:$1/.runtime/node/bin:$1/.runtime/node_modules/.bin:$HOME/.opencode/bin:$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"

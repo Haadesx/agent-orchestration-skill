@@ -61,6 +61,7 @@ else
 fi
 directory=$(cd -- "$directory" && pwd -P)
 root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+. "$root/bin/runtime-env" "$root"
 herdr="$root/bin/herd"
 session=${HERDR_SESSION:-agent-orchestration}
 scope=${INTERCOM_SCOPE:-agent-orchestration}

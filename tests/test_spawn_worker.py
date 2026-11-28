@@ -17,6 +17,7 @@ class SpawnWorkerTest(unittest.TestCase):
         source = Path(__file__).resolve().parents[1] / "bin" / "spawn-worker"
         (self.root / "bin").mkdir()
         shutil.copy(source, self.root / "bin/spawn-worker")
+        shutil.copy(source.with_name("runtime-env"), self.root / "bin/runtime-env")
         self.stub("opencode", "printf '%s\\n' opencode-go/deepseek-v4.1-flash\n")
         self.stub("agentintercom", 'if [ "$1" = harness ]; then echo \'{"mcp":{"agent_intercom":{}}}\'; fi\n')
         self.stub("bin/herd", '''case "$1 $2" in

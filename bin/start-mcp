@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+mode=${1:-}
+case "$mode" in
+  orchestration|intercom|services) ;;
+  *) echo "Usage: start-mcp orchestration|intercom|services [PROJECT]" >&2; exit 2 ;;
+esac
+root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+. "$root/bin/runtime-env" "$root"
+cd -- "${2:-.}"
+export INTERCOM_SCOPE="${INTERCOM_SCOPE:-agent-orchestration}"
+mkdir -p "$root/.runtime"
+
+wait_ready() {
+  local attempt
+  for attempt in {1..40}; do
+    if "$@" >/dev/null 2>&1; then return 0; fi
+    sleep .25
+  done
+  return 1
+}
+if ! agentintercom status >/dev/null 2>&1; then
+  nohup agentintercom start </dev/null >>"$root/.runtime/intercom.log" 2>&1 &
+  if ! wait_ready agentintercom status; then
+    echo "Agent Intercom did not start. See $root/.runtime/intercom.log." >&2
+    exit 1
+  fi
+fi
+scope_exists() {
+  agentintercom workspace list | grep -Fxq -- "$INTERCOM_SCOPE"
+}
+if ! scope_exists; then
+  if ! agentintercom workspace create "$INTERCOM_SCOPE" >>"$root/.runtime/intercom.log" 2>&1 &&
+     ! wait_ready scope_exists; then
+    echo "Could not prepare the Intercom scope. See $root/.runtime/intercom.log." >&2
+    exit 1
+  fi
+fi
+
+if [[ $mode == intercom ]]; then
+  exec agentintercom mcp stdio --scope "$INTERCOM_SCOPE" --new-session
+fi
+if ! "$root/bin/herd" workspace list >/dev/null 2>&1; then
+  nohup "$root/bin/herd" server </dev/null >>"$root/.runtime/herdr.log" 2>&1 &
+  if ! wait_ready "$root/bin/herd" workspace list; then
+    echo "Herdr did not start. See $root/.runtime/herdr.log." >&2
+    exit 1
+  fi
+fi
+if [[ $mode == orchestration ]]; then
+  exec uv run --script "$root/bin/orchestration-mcp" --project "$PWD"
+fi
